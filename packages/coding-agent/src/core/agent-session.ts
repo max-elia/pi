@@ -1546,10 +1546,11 @@ export class AgentSession {
 	 * @param content User message content (string or content array)
 	 * @param options.deliverAs Delivery mode when streaming: "steer" or "followUp"
 	 * @param options.expandPromptTemplates Whether to dispatch extension commands and expand skill commands and prompt templates. Default: false.
+	 * @param options.allowCommands Allow trusted extension-injected slash commands to run
 	 */
 	async sendUserMessage(
 		content: string | (TextContent | ImageContent)[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean; allowCommands?: boolean },
 	): Promise<void> {
 		// Normalize content to text string + optional images
 		let text: string;
@@ -1571,8 +1572,10 @@ export class AgentSession {
 			if (images.length === 0) images = undefined;
 		}
 
+		// Use prompt() with expandPromptTemplates: false by default to skip command handling and template expansion.
+		// Extensions may opt into command handling for trusted internal control messages.
 		await this.prompt(text, {
-			expandPromptTemplates: options?.expandPromptTemplates ?? false,
+			expandPromptTemplates: options?.expandPromptTemplates ?? options?.allowCommands === true,
 			streamingBehavior: options?.deliverAs,
 			images,
 			source: "extension",
