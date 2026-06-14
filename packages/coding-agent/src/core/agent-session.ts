@@ -750,6 +750,25 @@ export class AgentSession {
 		return undefined;
 	}
 
+	private _removeAssistantMessageFromState(target: AssistantMessage): void {
+		const messages = this.agent.state.messages;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i];
+			if (
+				message === target ||
+				(message.role === "assistant" &&
+					message.timestamp === target.timestamp &&
+					message.provider === target.provider &&
+					message.model === target.model &&
+					message.stopReason === target.stopReason &&
+					message.errorMessage === target.errorMessage)
+			) {
+				this.agent.state.messages = [...messages.slice(0, i), ...messages.slice(i + 1)];
+				return;
+			}
+		}
+	}
+
 	private _replaceMessageInPlace(target: AgentMessage, replacement: AgentMessage): void {
 		// Agent-core stores the finalized message object in its state before emitting message_end.
 		// SessionManager persistence happens later in _handleAgentEvent() with event.message.
@@ -2204,11 +2223,10 @@ export class AgentSession {
 			// Case 1: remove the failed or truncated message from agent state, compact, and
 			// retry once. The message remains in session history but is excluded from retry context.
 			this._overflowRecoveryAttempted = true;
-			const messages = this.agent.state.messages;
-			if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
-				this.agent.state.messages = messages.slice(0, -1);
-			}
-			return await this._runAutoCompaction("overflow", willRetry);
+			// Remove the error message from agent state (it IS saved to session for history,
+			// but we don't want it in context for the retry)
+			this._removeAssistantMessageFromState(assistantMessage);
+			return await this._runAutoCompaction("overflow", true, assistantMessage);
 		}
 
 		// Case 3: threshold compaction without retry.
@@ -2255,7 +2273,11 @@ export class AgentSession {
 	 * @param willRetry Whether to continue the interrupted turn after overflow compaction
 	 * @returns Whether the post-run loop should call `agent.continue()`
 	 */
-	private async _runAutoCompaction(reason: "overflow" | "threshold", willRetry: boolean): Promise<boolean> {
+	private async _runAutoCompaction(
+		reason: "overflow" | "threshold",
+		willRetry: boolean,
+		retryAssistantMessage?: AssistantMessage,
+	): Promise<boolean> {
 		const settings = this.settingsManager.getCompactionSettings();
 		let started = false;
 		let fromExtension = false;
@@ -2395,14 +2417,8 @@ export class AgentSession {
 			this._emit({ type: "compaction_end", reason, result, aborted: false, willRetry });
 
 			if (willRetry) {
-				const messages = this.agent.state.messages;
-				const lastMsg = messages[messages.length - 1];
-				// The overflow response was persisted on message_end before _checkCompaction() removed it
-				// from agent state. Rebuilding state from the new compaction can restore that kept entry,
-				// leaving an assistant as the final message. agent.continue() rejects that state, so remove
-				// the retriable error or truncated-length response again before continuing the interrupted turn.
-				if (lastMsg?.role === "assistant" && (lastMsg.stopReason === "error" || lastMsg.stopReason === "length")) {
-					this.agent.state.messages = messages.slice(0, -1);
+				if (retryAssistantMessage) {
+					this._removeAssistantMessageFromState(retryAssistantMessage);
 				}
 				return true;
 			}
@@ -2926,10 +2942,7 @@ export class AgentSession {
 		});
 
 		// Remove error message from agent state (keep in session for history)
-		const messages = this.agent.state.messages;
-		if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
-			this.agent.state.messages = messages.slice(0, -1);
-		}
+		this._removeAssistantMessageFromState(message);
 
 		// Wait with exponential backoff (abortable)
 		this._retryAbortController = new AbortController();
